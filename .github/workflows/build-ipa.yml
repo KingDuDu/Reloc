@@ -1,0 +1,89 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14  # Apple Silicon runner, 自带 Xcode 15.4 (≥ 15)
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain + iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: |
+            aarch64-apple-ios
+            aarch64-apple-ios-sim
+            x86_64-apple-ios-sim
+
+      - name: Install cargo-xcframework
+        run: cargo install cargo-xcframework --locked
+
+      - name: Build RelocDeviceBridge.xcframework
+        working-directory: Rust/RelocDeviceBridge
+        run: |
+          mkdir -p ../../Vendor
+          cargo xcframework \
+            --release \
+            --output-path ../../Vendor/RelocDeviceBridge.xcframework
+
+      - name: Verify xcframework layout
+        run: find Vendor/RelocDeviceBridge.xcframework -maxdepth 3 | sort
+
+      # ------- 可选：注入 MFi-v3 凭据 -------
+      # 仓库里只放了 .gitkeep，真正的 certificate.p7b / identity.pk8 需要合法 MFi 资质
+      # 在仓库 Settings → Secrets and variables → Actions 里添加：
+      #   MFI_CERT_P7B      = base64 后的 certificate.p7b
+      #   MFI_IDENTITY_PK8  = base64 后的 identity.pk8
+      # 如果不配也不会让 CI 挂掉，只是运行时 MFi 鉴权会失败
+      - name: Inject MFi credentials (from repo secrets)
+        if: env.MFI_CERT_P7B != ''
+        run: |
+          echo "$MFI_CERT_P7B" | base64 -d > Reloc/Resources/MFi/certificate.p7b
+          echo "$MFI_IDENTITY_PK8" | base64 -d > Reloc/Resources/MFi/identity.pk8
+        env:
+          MFI_CERT_P7B: ${{ secrets.MFI_CERT_P7B }}
+          MFI_IDENTITY_PK8: ${{ secrets.MFI_IDENTITY_PK8 }}
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: xcodebuild Release (no code signing)
+        run: |
+          xcodebuild build \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            build
+
+      - name: Confirm .app exists
+        run: |
+          ls -la build/DerivedData/Build/Products/Release-iphoneos/Reloc.app || exit 1
+
+      # 手动 Payload 打包 —— 不走 xcodebuild -exportArchive（后者强制要签名）
+      - name: Assemble unsigned IPA
+        run: |
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Reloc.app build/Payload/
+          cd build && zip -qry Reloc.ipa Payload
+          ls -lh Reloc.ipa
+
+      - name: Upload Reloc.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reloc-unsigned-ipa
+          path: build/Reloc.ipa
+          if-no-files-found: error
+          retention-days: 7
