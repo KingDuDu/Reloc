@@ -65,6 +65,3 @@ workflows:
           ls -lh Reloc.ipa
     artifacts:
       - build/Reloc.ipa
-    publishing:
-      artifacts:
-        - build/Reloc.ipa
