@@ -1,0 +1,70 @@
+workflows:
+  build-unsigned-ipa:
+    name: Build Unsigned IPA
+    instance_type: mac_mini_m1
+    max_build_duration: 30
+    environment:
+      groups:
+        - mfi_credentials  # 可选，需在 Codemagic 后台新建该组并填 MFI_CERT_P7B / MFI_IDENTITY_PK8 (base64)
+      flutter: none  # 纯原生 iOS，不要 Flutter
+      xcode: latest
+    scripts:
+      - name: Show env
+        script: |
+          sw_vers
+          xcodebuild -version
+          uname -m
+      - name: Install Rust + iOS targets
+        script: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          source "$HOME/.cargo/env"
+          rustup target add \
+            aarch64-apple-ios \
+            aarch64-apple-ios-sim \
+            x86_64-apple-ios-sim
+          cargo install cargo-xcframework --locked
+      - name: Build RelocDeviceBridge.xcframework
+        script: |
+          source "$HOME/.cargo/env"
+          cd "$CM_BUILD_DIR/Rust/RelocDeviceBridge"
+          mkdir -p "$CM_BUILD_DIR/Vendor"
+          cargo xcframework \
+            --release \
+            --output-path "$CM_BUILD_DIR/Vendor/RelocDeviceBridge.xcframework"
+          find "$CM_BUILD_DIR/Vendor/RelocDeviceBridge.xcframework" -maxdepth 3 | sort
+      - name: Inject MFi credentials (optional)
+        script: |
+          if [ -n "$MFI_CERT_P7B" ]; then
+            echo "$MFI_CERT_P7B" | base64 -d > "$CM_BUILD_DIR/Reloc/Resources/MFi/certificate.p7b"
+          fi
+          if [ -n "$MFI_IDENTITY_PK8" ]; then
+            echo "$MFI_IDENTITY_PK8" | base64 -d > "$CM_BUILD_DIR/Reloc/Resources/MFi/identity.pk8"
+          fi
+      - name: xcodebuild Release (no sign)
+        script: |
+          cd "$CM_BUILD_DIR"
+          xcodebuild build \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=
+      - name: Confirm .app
+        script: |
+          ls -la "$CM_BUILD_DIR/build/DerivedData/Build/Products/Release-iphoneos/Reloc.app"
+      - name: Assemble unsigned IPA
+        script: |
+          cd "$CM_BUILD_DIR"
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Reloc.app build/Payload/
+          cd build && zip -qry Reloc.ipa Payload
+          ls -lh Reloc.ipa
+    artifacts:
+      - build/Reloc.ipa
+    publishing:
+      artifacts:
+        - build/Reloc.ipa
