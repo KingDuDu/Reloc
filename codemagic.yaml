@@ -10,30 +10,18 @@ workflows:
         script: |
           sw_vers
           xcodebuild -version
-          uname -m
-      - name: Install Rust
+          ls -la
+      - name: Install XcodeGen
         script: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          source "$HOME/.cargo/env"
-          rustup target add aarch64-apple-ios
-          rustc --version
-          cargo --version
-      - name: Build Rust static lib (iphoneos arm64)
+          brew install xcodegen
+          xcodegen --version
+      - name: Generate Xcode project
         script: |
-          source "$HOME/.cargo/env"
-          cd "$CM_BUILD_DIR/Rust/RelocDeviceBridge"
-          cargo build --release --target aarch64-apple-ios
-          ls -lh target/aarch64-apple-ios/release/libreloc_device_bridge.a
-      - name: Create RelocDeviceBridge.xcframework
-        script: |
-          cd "$CM_BUILD_DIR/Rust/RelocDeviceBridge"
-          rm -rf "$CM_BUILD_DIR/Vendor/RelocDeviceBridge.xcframework"
-          mkdir -p "$CM_BUILD_DIR/Vendor"
-          xcodebuild -create-xcframework \
-            -library target/aarch64-apple-ios/release/libreloc_device_bridge.a \
-            -headers include \
-            -output "$CM_BUILD_DIR/Vendor/RelocDeviceBridge.xcframework"
-          find "$CM_BUILD_DIR/Vendor/RelocDeviceBridge.xcframework" -maxdepth 3 | sort
+          cd "$CM_BUILD_DIR"
+          if [ -f project.yml ]; then
+            xcodegen generate
+          fi
+          ls -d Reloc.xcodeproj
       - name: xcodebuild Release (no code signing)
         script: |
           cd "$CM_BUILD_DIR"
@@ -50,10 +38,9 @@ workflows:
         script: |
           cd "$CM_BUILD_DIR"
           ls -la build/DerivedData/Build/Products/Release-iphoneos/
-          rm -rf build/Payload
-          mkdir -p build/Payload
-          cp -R build/DerivedData/Build/Products/Release-iphoneos/Reloc.app build/Payload/
-          cd build && zip -qry Reloc.ipa Payload
-          ls -lh Reloc.ipa
+          rm -rf build/Payload && mkdir -p build/Payload
+          ditto build/DerivedData/Build/Products/Release-iphoneos/Reloc.app build/Payload/Reloc.app
+          (cd build && zip -qr Reloc.ipa Payload)
+          ls -lh build/Reloc.ipa
     artifacts:
       - build/Reloc.ipa
